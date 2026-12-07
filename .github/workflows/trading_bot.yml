@@ -1,0 +1,43 @@
+name: Daily Trading Bot Execution
+
+on:
+  schedule:
+    # 8:45 PM IST is 15:15 UTC (IST is UTC+5:30 -> 20:45 - 5:30 = 15:15 UTC)
+    - cron: '15 15 * * *'
+  workflow_dispatch: # Allows manual trigger from GitHub UI anytime
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt requests
+
+      - name: Create .env from GitHub Secret
+        run: |
+          echo "${{ secrets.ENV_FILE }}" > crypto_bot/.env
+
+      - name: Run Trading Bot
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python crypto_bot/main.py
+
+      - name: Verify Orders & Positions
+        if: always()
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python crypto_bot/check_position.py

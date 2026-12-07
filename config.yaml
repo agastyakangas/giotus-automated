@@ -1,0 +1,9 @@
+symbol: "SOL/USDT"
+exchange: "coindcx"
+trading_mode: "paper"  # set to "live" for real orders
+leverage: 10
+margin_inr: 1000
+inr_usdt_rate: 0.012  # Approx conversion 1 ₹ → 0.012 USDT
+candle_time_ist: "20:30"
+candle_timeframe: "15m"
+session_cutoff_ist: "23:30"

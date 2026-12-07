@@ -1,0 +1,75 @@
+name: 24-7 Telegram CoinSwitch Trading Bot
+
+on:
+  schedule:
+    # Backup cron every 5 hours to guarantee 24/7 continuous uptime
+    - cron: '0 */5 * * *'
+  workflow_dispatch: # Allows 1-click manual trigger from GitHub UI
+  repository_dispatch:
+    types: [next-cycle]
+
+concurrency:
+  group: telegram-trading-bot-daemon
+  cancel-in-progress: false
+
+jobs:
+  run-trading-bot:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Telegram to CoinSwitch Bot (5.5-Hour Cycle)
+        env:
+          PYTHONUNBUFFERED: "1"
+          EXCHANGE: ${{ secrets.EXCHANGE || 'coinswitch' }}
+          COINSWITCH_API_KEY: ${{ secrets.COINSWITCH_API_KEY }}
+          COINSWITCH_SECRET_KEY: ${{ secrets.COINSWITCH_SECRET_KEY }}
+          COINDCX_API_KEY: ${{ secrets.COINDCX_API_KEY }}
+          COINDCX_API_SECRET: ${{ secrets.COINDCX_API_SECRET }}
+          LIVE: ${{ secrets.LIVE || 'false' }}
+          MARKET_TYPE: ${{ secrets.MARKET_TYPE || 'futures' }}
+          TELEGRAM_MODE: ${{ secrets.TELEGRAM_MODE || 'user' }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_SESSION_STRING: ${{ secrets.TELEGRAM_SESSION_STRING }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL || '@giottusprimesignals' }}
+          NOTIFICATION_CHAT_ID: ${{ secrets.NOTIFICATION_CHAT_ID }}
+          DEFAULT_MARGIN_INR: ${{ secrets.DEFAULT_MARGIN_INR || '100' }}
+          MAX_LEVERAGE: ${{ secrets.MAX_LEVERAGE || '10' }}
+          RUN_DURATION_MINUTES: "330" # Runs for 5.5 hours, then triggers next cycle
+        run: |
+          python telegram_coindcx_bot/bot_runner.py
+
+      - name: Save Trade Database Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trades-db-${{ github.run_id }}
+          path: telegram_coindcx_bot/trades.db
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Dispatch Next 24/7 Cycle
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Handoff reached. Dispatching next workflow run for seamless 24/7 operation..."
+          gh workflow run telegram_trading_bot.yml --ref ${{ github.ref_name }} || echo "Workflow dispatch queued."
