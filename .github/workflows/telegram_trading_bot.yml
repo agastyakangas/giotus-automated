@@ -51,7 +51,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL || '@giottusprimesignals' }}
           NOTIFICATION_CHAT_ID: ${{ secrets.NOTIFICATION_CHAT_ID }}
-          DEFAULT_MARGIN_INR: ${{ secrets.DEFAULT_MARGIN_INR || '100' }}
+          DEFAULT_MARGIN_INR: ${{ secrets.DEFAULT_MARGIN_INR || '300' }}
+          BTC_MARGIN_INR: ${{ secrets.BTC_MARGIN_INR || '500' }}
+          MAX_OPEN_POSITIONS: ${{ secrets.MAX_OPEN_POSITIONS || '10' }}
           MAX_LEVERAGE: ${{ secrets.MAX_LEVERAGE || '10' }}
           RUN_DURATION_MINUTES: "330" # Runs for 5.5 hours, then triggers next cycle
         run: |

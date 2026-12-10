@@ -27,11 +27,12 @@ MARKET_TYPE = os.getenv("MARKET_TYPE", "futures").lower()  # "futures" or "spot"
 MARGIN_CURRENCY = os.getenv("MARGIN_CURRENCY", "INR").upper()
 
 # Risk & Order Sizing
-DEFAULT_MARGIN_INR = Decimal(os.getenv("DEFAULT_MARGIN_INR", "100"))  # INR margin per trade
+DEFAULT_MARGIN_INR = Decimal(os.getenv("DEFAULT_MARGIN_INR", "300"))  # INR margin per trade
+BTC_MARGIN_INR = Decimal(os.getenv("BTC_MARGIN_INR", "500"))          # Higher margin for BTC min lot size
 MAX_LEVERAGE = int(os.getenv("MAX_LEVERAGE", "10"))                  # Max allowed leverage
 DEFAULT_LEVERAGE = int(os.getenv("DEFAULT_LEVERAGE", "10"))          # Fallback leverage if signal omits
 INR_TO_USDT_RATE = Decimal(os.getenv("INR_TO_USDT_RATE", "102"))     # INR to USDT conversion rate approx
-MAX_OPEN_POSITIONS = int(os.getenv("MAX_OPEN_POSITIONS", "3"))        # Maximum concurrent open trades
+MAX_OPEN_POSITIONS = int(os.getenv("MAX_OPEN_POSITIONS", "10"))       # Maximum concurrent open trades
 MAX_SLIPPAGE_PCT = float(os.getenv("MAX_SLIPPAGE_PCT", "1.5"))       # Max % deviation from signal entry
 DEFAULT_TP_INDEX = int(os.getenv("DEFAULT_TP_INDEX", "1"))           # Default target (1 = TP1, 2 = TP2, etc.)
 

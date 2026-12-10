@@ -27,6 +27,7 @@ class CoinSwitchClient:
         self.api_key = api_key or config.COINSWITCH_API_KEY
         self.secret_key = secret_key or config.COINSWITCH_SECRET_KEY
         self.sandbox = sandbox
+        self._instrument_cache: Dict[str, Any] = {}
 
         self.session = requests.Session()
         self.session.headers.update({
@@ -86,7 +87,8 @@ class CoinSwitchClient:
         else:
             raise ValueError(f"Unsupported HTTP method: {method}")
 
-        resp.raise_for_status()
+        if not resp.ok:
+            raise requests.HTTPError(f"HTTP {resp.status_code}: {resp.text}", response=resp)
         return resp.json()
 
     # -------------------------------------------------------------------------
@@ -159,17 +161,38 @@ class CoinSwitchClient:
         raise ValueError(f"Could not fetch ticker price for {symbol} on CoinSwitch.")
 
     # -------------------------------------------------------------------------
-    # Portfolio / Balances
+    # Portfolio / Balances & Futures Metadata
     # -------------------------------------------------------------------------
     def get_portfolio(self) -> Dict[str, Any]:
         """Retrieve portfolio / user wallet balances."""
         return self._request("GET", "/trade/api/v2/user/portfolio")
 
-    def get_futures_positions(self) -> List[Dict[str, Any]]:
-        """Retrieve open futures positions."""
+    def get_futures_usdt_balance(self) -> float:
+        """Retrieve available USDT balance in CoinSwitch PRO Futures wallet."""
         try:
-            res = self._request("GET", "/trade/api/v2/futures/positions")
-            return res.get("data", [])
+            res = self._request("GET", "/trade/api/v2/futures/wallet_balance")
+            balances = res.get("data", {}).get("base_asset_balances", [])
+            for item in balances:
+                if str(item.get("base_asset", "")).upper() == "USDT":
+                    b = item.get("balances", {})
+                    return float(b.get("total_available_balance", 0) or 0)
+        except Exception as e:
+            print(f"[CoinSwitch Warning] Could not fetch futures USDT balance: {e}")
+        return 0.0
+
+    def get_futures_positions(self, exchange: str = "EXCHANGE_2") -> List[Dict[str, Any]]:
+        """Retrieve active open futures positions."""
+        try:
+            res = self._request("GET", "/trade/api/v2/futures/positions", params={"exchange": exchange})
+            data = res.get("data", [])
+            if not isinstance(data, list):
+                return []
+            active = []
+            for p in data:
+                size = abs(float(p.get("quantity") or p.get("size") or p.get("position_amount") or 0))
+                if size > 0:
+                    active.append(p)
+            return active
         except Exception:
             return []
 
@@ -179,35 +202,92 @@ class CoinSwitchClient:
         positions = self.get_futures_positions()
         for p in positions:
             p_sym = str(p.get("symbol", "")).lower()
-            if p_sym == clean_sym and float(p.get("quantity") or p.get("size") or 0) != 0:
+            if p_sym == clean_sym:
                 return p
         return None
 
-    # -------------------------------------------------------------------------
-    # Order Sizing & Placement
-    # -------------------------------------------------------------------------
-    def calculate_quantity(self, symbol: str, current_price: float, margin_inr: Decimal, leverage: int = 1) -> float:
-        """Calculate quantity based on fixed INR margin and leverage.
-        Notional Value (USDT) = (margin_inr * leverage) / INR_TO_USDT_RATE
-        Quantity = Notional Value (USDT) / current_price
-        """
-        notional_inr = margin_inr * Decimal(str(leverage))
-        notional_usdt = notional_inr / config.INR_TO_USDT_RATE
-        raw_qty = notional_usdt / Decimal(str(current_price))
+    def get_instrument_info(self, symbol: str, exchange: str = "EXCHANGE_2") -> Dict[str, Any]:
+        """Fetch and cache CoinSwitch Futures instrument rules (min qty, step size, precision)."""
+        if not self._instrument_cache:
+            try:
+                res = self._request("GET", "/trade/api/v2/futures/instrument_info", params={"exchange": exchange})
+                data = res.get("data", {})
+                if isinstance(data, dict):
+                    self._instrument_cache = data
+            except Exception as e:
+                print(f"[CoinSwitch Warning] Failed to load instrument_info: {e}")
+        clean_sym = symbol.replace("B-", "").replace("I-", "").replace("/", "").upper()
+        return self._instrument_cache.get(clean_sym, {})
+
+    def set_futures_leverage(self, symbol: str, leverage: int, exchange: str = "EXCHANGE_2") -> None:
+        """Configure symbol leverage on CoinSwitch PRO Futures before placing order."""
+        clean_sym = symbol.replace("B-", "").replace("I-", "").replace("/", "").upper()
+        info = self.get_instrument_info(clean_sym, exchange)
+        if info:
+            min_lev = int(float(info.get("min_leverage", 1)))
+            max_lev = int(float(info.get("max_leverage", leverage)))
+            leverage = max(min_lev, min(int(leverage), max_lev))
+        self._request(
+            "POST",
+            "/trade/api/v2/futures/leverage",
+            json_body={"symbol": clean_sym, "exchange": exchange, "leverage": int(leverage)},
+        )
+
+    def round_price_to_tick(self, symbol: str, price: float) -> float:
+        """Round price/trigger_price to CoinSwitch symbol price_precision / quote_asset_precision."""
+        info = self.get_instrument_info(symbol)
+        p_prec = info.get("price_precision")
+        q_prec = info.get("quote_asset_precision")
+        if p_prec is not None and q_prec is not None:
+            precision = min(int(p_prec), int(q_prec))
+        else:
+            precision = int(p_prec or q_prec or 4)
+        return round(float(price), precision)
+
+    def round_quantity_to_step(self, symbol: str, raw_qty: Decimal) -> tuple[float, float]:
+        """Round quantity down to CoinSwitch step_size and return (qty, min_base_quantity)."""
+        info = self.get_instrument_info(symbol)
+        if info and info.get("base_quantity_step_size"):
+            step = Decimal(str(info["base_quantity_step_size"]))
+            min_qty = float(info.get("min_base_quantity") or step)
+            rounded = float((raw_qty // step) * step)
+            prec = int(info.get("quantity_precision", 4))
+            return round(rounded, prec), min_qty
 
         sym_upper = symbol.upper()
         if "BTC" in sym_upper:
-            decimals = 4
+            decimals = 3
         elif "ETH" in sym_upper or "SOL" in sym_upper:
             decimals = 2
         elif "DOGE" in sym_upper or "SHIB" in sym_upper:
             decimals = 0
         else:
             decimals = 1
-
         factor = Decimal(10 ** decimals)
         rounded_qty = float((raw_qty * factor).quantize(Decimal('1'), rounding=ROUND_DOWN) / factor)
-        return max(rounded_qty, float(Decimal(10 ** -decimals)))
+        min_qty = float(Decimal(10 ** -decimals))
+        return rounded_qty, min_qty
+
+    # -------------------------------------------------------------------------
+    # Order Sizing & Placement
+    # -------------------------------------------------------------------------
+    def calculate_quantity(self, symbol: str, current_price: float, margin_inr: Decimal, leverage: int = 1) -> tuple[float, float]:
+        """Calculate quantity based on INR margin and leverage against CoinSwitch lot rules.
+        Returns (rounded_qty, min_base_quantity). If rounded_qty < min_base_quantity, returns (0.0, min_qty)
+        unless min_base_quantity fits within 15% tolerance of requested margin.
+        """
+        notional_inr = margin_inr * Decimal(str(leverage))
+        notional_usdt = notional_inr / config.INR_TO_USDT_RATE
+        raw_qty = notional_usdt / Decimal(str(current_price))
+
+        rounded_qty, min_qty = self.round_quantity_to_step(symbol, raw_qty)
+        if rounded_qty < min_qty:
+            # Allow bumping up to min_qty only if its margin stays within 15% of target margin
+            min_notional_usdt = Decimal(str(min_qty)) * Decimal(str(current_price))
+            if min_notional_usdt <= notional_usdt * Decimal("1.15"):
+                return min_qty, min_qty
+            return 0.0, min_qty
+        return rounded_qty, min_qty
 
     def create_spot_order(self, symbol: str, side: str, quantity: float,
                           order_type: str = "market", price: float = None,
@@ -243,15 +323,18 @@ class CoinSwitchClient:
 
     def create_futures_order(self, symbol: str, side: str, quantity: float, leverage: int = 10,
                              order_type: str = "MARKET", price: float = None,
+                             trigger_price: float = None, reduce_only: bool = False,
                              exchange: str = "EXCHANGE_2") -> Dict[str, Any]:
-        """Place a Perpetual Futures order on CoinSwitch PRO."""
-        clean_sym = symbol.replace("B-", "").replace("I-", "").replace("/", "").lower()
+        """Place a Perpetual Futures order (Entry, TP, or SL) on CoinSwitch PRO."""
+        clean_sym = symbol.replace("B-", "").replace("I-", "").replace("/", "").upper()
         client_oid = f"cs-{uuid.uuid4().hex[:12]}"
 
         if self.sandbox:
-            print(f"[PAPER COINSWITCH FUTURES] {side.upper()} {quantity} {clean_sym.upper()} @ {leverage}x leverage")
+            tag = f"{order_type.upper()}{' [REDUCE_ONLY]' if reduce_only else ''}"
+            trig = f" @ trigger={trigger_price}" if trigger_price else ""
+            print(f"[PAPER COINSWITCH FUTURES] {side.upper()} {quantity} {clean_sym} ({tag}{trig}) @ {leverage}x")
             return {
-                "order_id": f"paper-cs-fut-{int(time.time())}",
+                "order_id": f"paper-cs-fut-{uuid.uuid4().hex[:8]}",
                 "client_order_id": client_oid,
                 "status": "FILLED",
                 "symbol": clean_sym,
@@ -261,17 +344,99 @@ class CoinSwitchClient:
                 "sandbox": True
             }
 
+        # Configure symbol leverage before entry order
+        if not reduce_only and order_type.upper() in ("MARKET", "LIMIT"):
+            self.set_futures_leverage(clean_sym, leverage, exchange)
+
         endpoint = "/trade/api/v2/futures/order"
         payload = {
             "exchange": exchange,
-            "symbol": clean_sym,
+            "symbol": clean_sym.lower(),
             "side": side.upper(),
             "order_type": order_type.upper(),
             "quantity": quantity,
-            "reduce_only": False,
+            "reduce_only": reduce_only,
             "client_order_id": client_oid
         }
-        if order_type.upper() == "LIMIT" and price:
-            payload["price"] = price
+        if order_type.upper() == "LIMIT" and price is not None:
+            payload["price"] = self.round_price_to_tick(symbol, price)
+        if trigger_price is not None:
+            payload["trigger_price"] = self.round_price_to_tick(symbol, trigger_price)
 
-        return self._request("POST", endpoint, json_body=payload)
+        res = self._request("POST", endpoint, json_body=payload)
+        data = res.get("data", {}) if isinstance(res, dict) else {}
+        if isinstance(data, dict) and data.get("order_id") and "order_id" not in res:
+            res["order_id"] = data["order_id"]
+        return res
+
+    def place_futures_exit_orders(
+        self,
+        symbol: str,
+        entry_side: str,
+        quantity: float,
+        tp1_price: Optional[float],
+        tp2_price: Optional[float],
+        sl_price: Optional[float],
+        exchange: str = "EXCHANGE_2",
+    ) -> Dict[str, Any]:
+        """Place live reduce_only Stop-Loss and Take-Profit orders on CoinSwitch PRO."""
+        exit_side = "SELL" if entry_side.lower() == "buy" else "BUY"
+        results: Dict[str, Any] = {"sl_order_id": None, "tp1_order_id": None, "tp2_order_id": None, "errors": []}
+
+        # 1. Always place full Stop-Loss first to protect the open position
+        if sl_price:
+            try:
+                sl_res = self.create_futures_order(
+                    symbol=symbol,
+                    side=exit_side,
+                    quantity=quantity,
+                    order_type="STOP_MARKET",
+                    trigger_price=sl_price,
+                    reduce_only=True,
+                    exchange=exchange,
+                )
+                results["sl_order_id"] = sl_res.get("order_id") or sl_res.get("id")
+            except Exception as e:
+                results["errors"].append(f"SL order error: {e}")
+
+        # 2. Place 50/50 TP1 + TP2 if splittable above min_base_quantity; else 100% TP1
+        info = self.get_instrument_info(symbol, exchange)
+        step = Decimal(str(info.get("base_quantity_step_size") or "0.001"))
+        min_qty = float(info.get("min_base_quantity") or step)
+        prec = int(info.get("quantity_precision", 4))
+
+        half_qty, _ = self.round_quantity_to_step(symbol, Decimal(str(quantity)) / Decimal("2"))
+        rem_qty = round(quantity - half_qty, prec)
+
+        if tp1_price and tp2_price and half_qty >= min_qty and rem_qty >= min_qty:
+            for key, qty_part, trig in [("tp1_order_id", half_qty, tp1_price), ("tp2_order_id", rem_qty, tp2_price)]:
+                try:
+                    tp_res = self.create_futures_order(
+                        symbol=symbol,
+                        side=exit_side,
+                        quantity=qty_part,
+                        order_type="TAKE_PROFIT_MARKET",
+                        trigger_price=trig,
+                        reduce_only=True,
+                        exchange=exchange,
+                    )
+                    results[key] = tp_res.get("order_id") or tp_res.get("id")
+                except Exception as e:
+                    results["errors"].append(f"{key} error: {e}")
+        elif tp1_price or tp2_price:
+            target_p = tp1_price or tp2_price
+            try:
+                tp_res = self.create_futures_order(
+                    symbol=symbol,
+                    side=exit_side,
+                    quantity=quantity,
+                    order_type="TAKE_PROFIT_MARKET",
+                    trigger_price=target_p,
+                    reduce_only=True,
+                    exchange=exchange,
+                )
+                results["tp1_order_id"] = tp_res.get("order_id") or tp_res.get("id")
+            except Exception as e:
+                results["errors"].append(f"TP order error: {e}")
+
+        return results

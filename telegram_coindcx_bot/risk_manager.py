@@ -77,14 +77,32 @@ class RiskManager:
             if sl and sl <= current_price:
                 return False, f"Invalid SL for SHORT: SL ({sl}) must be above current price ({current_price}).", signal
 
-        # 5. Check if an active position already exists for this pair on CoinDCX
-        existing_pos = self.client.get_futures_position(pair, config.MARGIN_CURRENCY)
-        if existing_pos and float(existing_pos.get("active_pos", 0)) != 0:
-            return False, f"Active position already exists on CoinDCX for {pair} (size: {existing_pos.get('active_pos')}).", signal
+        # 5. Enforce max concurrent positions & prevent duplicate active position
+        clean_sym = pair.replace("B-", "").replace("I-", "").replace("/", "").lower()
+        open_positions = self.client.get_futures_positions()
+        if len(open_positions) >= config.MAX_OPEN_POSITIONS:
+            return False, f"Max concurrent positions limit reached ({len(open_positions)}/{config.MAX_OPEN_POSITIONS}).", signal
 
-        # 6. Calculate execution quantity
-        margin_inr = config.DEFAULT_MARGIN_INR
-        qty = self.client.calculate_quantity(pair, current_price, margin_inr, effective_leverage)
+        for pos in open_positions:
+            p_sym = str(pos.get("symbol") or pos.get("pair") or "").lower()
+            p_size = abs(float(pos.get("quantity") or pos.get("size") or pos.get("active_pos") or pos.get("position_amount") or 0))
+            if p_sym == clean_sym and p_size > 0:
+                return False, f"Active position already exists for {pair} (size: {p_size}).", signal
+
+        # 6. Per-symbol margin (₹500 for BTC, ₹300 default) & live Futures USDT balance check
+        margin_inr = config.BTC_MARGIN_INR if "BTC" in pair.upper() else config.DEFAULT_MARGIN_INR
+        if config.LIVE and config.EXCHANGE == "coinswitch" and config.MARKET_TYPE == "futures":
+            avail_usdt = self.client.get_futures_usdt_balance()
+            req_usdt = float(margin_inr / config.INR_TO_USDT_RATE)
+            if avail_usdt < req_usdt:
+                return False, f"Insufficient Futures USDT balance: {avail_usdt:.2f} USDT available, need ~{req_usdt:.2f} USDT (₹{margin_inr} margin).", signal
+
+        # 7. Calculate execution quantity against CoinSwitch instrument lot rules
+        qty_res = self.client.calculate_quantity(pair, current_price, margin_inr, effective_leverage)
+        qty, min_qty = qty_res if isinstance(qty_res, tuple) else (qty_res, 0.0)
+        if qty <= 0:
+            return False, f"Calculated quantity is below CoinSwitch minimum ({min_qty} {pair}) at ₹{margin_inr} margin @ {effective_leverage}x.", signal
+
         signal["quantity"] = qty
         signal["margin_inr"] = float(margin_inr)
         signal["execution_price"] = current_price

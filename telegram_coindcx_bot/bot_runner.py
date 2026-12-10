@@ -89,6 +89,9 @@ class TradingBotCoordinator:
         # 4. Execute Order on Exchange (CoinSwitch or CoinDCX)
         qty = validated["quantity"]
         leverage = validated["leverage"]
+        tp_price = validated.get("primary_tp")
+        tp2_price = validated.get("take_profit_2")
+        sl_price = validated.get("stop_loss")
 
         print(f"⚡ [Order Execution] Submitting {side} order for {qty} {pair} at {leverage}x leverage on {config.EXCHANGE.upper()}...")
         try:
@@ -111,10 +114,23 @@ class TradingBotCoordinator:
             order_id = order_res.get("order_id") or order_res.get("id") or str(order_res)
             print(f"✅ [Order Success] {config.EXCHANGE.upper()} Order ID: {order_id}")
 
-            # 5. Take-Profit & Stop-Loss Levels (Strategy 1: 50/50 Multi-Target Ladder)
-            tp_price = validated.get("primary_tp")
-            tp2_price = validated.get("take_profit_2")
-            sl_price = validated.get("stop_loss")
+            # 5. Place Live Take-Profit & Stop-Loss Orders (Strategy 1: 50/50 Multi-Target Ladder)
+            exit_info = {"sl_order_id": None, "tp1_order_id": None, "tp2_order_id": None, "errors": []}
+            if config.MARKET_TYPE == "futures" and hasattr(self.client, "place_futures_exit_orders"):
+                exit_info = self.client.place_futures_exit_orders(
+                    symbol=pair,
+                    entry_side=side,
+                    quantity=qty,
+                    tp1_price=tp_price,
+                    tp2_price=tp2_price,
+                    sl_price=sl_price,
+                )
+                print(
+                    f"🛡️ [Exit Orders] SL={exit_info.get('sl_order_id')} | "
+                    f"TP1={exit_info.get('tp1_order_id')} | TP2={exit_info.get('tp2_order_id')}"
+                )
+                if exit_info.get("errors"):
+                    print(f"⚠️ [Exit Order Warnings] {exit_info['errors']}")
 
             # 6. Record in SQLite Database
             trade_db.record_trade({
@@ -182,8 +198,8 @@ class TradingBotCoordinator:
         print(f"🤖 TELEGRAM TO {config.EXCHANGE.upper()} 24/7 AUTOMATED TRADING BOT")
         print(f"   Mode: {'🔴 LIVE TRADING' if config.LIVE else '🟡 PAPER TRADING (Safe Sandbox)'}")
         print(f"   Exchange: {config.EXCHANGE.upper()} ({config.MARKET_TYPE.upper()})")
-        print(f"   Margin per Trade: ₹{config.DEFAULT_MARGIN_INR} {config.MARGIN_CURRENCY}")
-        print(f"   Max Leverage: {config.MAX_LEVERAGE}x")
+        print(f"   Margin per Trade: ₹{config.DEFAULT_MARGIN_INR} {config.MARGIN_CURRENCY} (BTC: ₹{config.BTC_MARGIN_INR} {config.MARGIN_CURRENCY})")
+        print(f"   Max Concurrent Positions: {config.MAX_OPEN_POSITIONS} | Max Leverage: {config.MAX_LEVERAGE}x")
         print(f"   Telegram Listener: {config.TELEGRAM_MODE.upper()} MODE")
         print("=" * 65 + "\n")
 
