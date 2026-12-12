@@ -351,12 +351,11 @@ class CoinSwitchClient:
         endpoint = "/trade/api/v2/futures/order"
         payload = {
             "exchange": exchange,
-            "symbol": clean_sym.lower(),
+            "symbol": clean_sym,
             "side": side.upper(),
             "order_type": order_type.upper(),
             "quantity": quantity,
             "reduce_only": reduce_only,
-            "client_order_id": client_oid
         }
         if order_type.upper() == "LIMIT" and price is not None:
             payload["price"] = self.round_price_to_tick(symbol, price)
@@ -383,19 +382,34 @@ class CoinSwitchClient:
         exit_side = "SELL" if entry_side.lower() == "buy" else "BUY"
         results: Dict[str, Any] = {"sl_order_id": None, "tp1_order_id": None, "tp2_order_id": None, "errors": []}
 
+        # Brief settle pause in live mode so MARKET entry registers before reduce_only TP/SL check
+        if not self.sandbox:
+            time.sleep(0.8)
+
+        def _submit_exit(o_type: str, qty_part: float, trig: float) -> Optional[str]:
+            last_err = None
+            for attempt in range(2):
+                try:
+                    res = self.create_futures_order(
+                        symbol=symbol,
+                        side=exit_side,
+                        quantity=qty_part,
+                        order_type=o_type,
+                        trigger_price=trig,
+                        reduce_only=True,
+                        exchange=exchange,
+                    )
+                    return res.get("order_id") or res.get("id")
+                except Exception as e:
+                    last_err = e
+                    if attempt == 0 and not self.sandbox:
+                        time.sleep(1.0)
+            raise last_err
+
         # 1. Always place full Stop-Loss first to protect the open position
         if sl_price:
             try:
-                sl_res = self.create_futures_order(
-                    symbol=symbol,
-                    side=exit_side,
-                    quantity=quantity,
-                    order_type="STOP_MARKET",
-                    trigger_price=sl_price,
-                    reduce_only=True,
-                    exchange=exchange,
-                )
-                results["sl_order_id"] = sl_res.get("order_id") or sl_res.get("id")
+                results["sl_order_id"] = _submit_exit("STOP_MARKET", quantity, sl_price)
             except Exception as e:
                 results["errors"].append(f"SL order error: {e}")
 
@@ -411,31 +425,13 @@ class CoinSwitchClient:
         if tp1_price and tp2_price and half_qty >= min_qty and rem_qty >= min_qty:
             for key, qty_part, trig in [("tp1_order_id", half_qty, tp1_price), ("tp2_order_id", rem_qty, tp2_price)]:
                 try:
-                    tp_res = self.create_futures_order(
-                        symbol=symbol,
-                        side=exit_side,
-                        quantity=qty_part,
-                        order_type="TAKE_PROFIT_MARKET",
-                        trigger_price=trig,
-                        reduce_only=True,
-                        exchange=exchange,
-                    )
-                    results[key] = tp_res.get("order_id") or tp_res.get("id")
+                    results[key] = _submit_exit("TAKE_PROFIT_MARKET", qty_part, trig)
                 except Exception as e:
                     results["errors"].append(f"{key} error: {e}")
         elif tp1_price or tp2_price:
             target_p = tp1_price or tp2_price
             try:
-                tp_res = self.create_futures_order(
-                    symbol=symbol,
-                    side=exit_side,
-                    quantity=quantity,
-                    order_type="TAKE_PROFIT_MARKET",
-                    trigger_price=target_p,
-                    reduce_only=True,
-                    exchange=exchange,
-                )
-                results["tp1_order_id"] = tp_res.get("order_id") or tp_res.get("id")
+                results["tp1_order_id"] = _submit_exit("TAKE_PROFIT_MARKET", quantity, target_p)
             except Exception as e:
                 results["errors"].append(f"TP order error: {e}")
 
