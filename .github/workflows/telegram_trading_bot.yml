@@ -34,6 +34,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Run Hardening & Parser Tests
+        run: |
+          python telegram_coindcx_bot/test_signal_parser.py
+          python telegram_coindcx_bot/test_hardening_priorities.py
+
       - name: Run Telegram to CoinSwitch Bot (5.5-Hour Cycle)
         env:
           PYTHONUNBUFFERED: "1"
@@ -44,6 +49,8 @@ jobs:
           COINDCX_API_SECRET: ${{ secrets.COINDCX_API_SECRET }}
           LIVE: ${{ secrets.LIVE || 'false' }}
           MARKET_TYPE: ${{ secrets.MARKET_TYPE || 'futures' }}
+          ENTRY_ORDER_TYPE: ${{ secrets.ENTRY_ORDER_TYPE || 'LIMIT' }}
+          LIMIT_ORDER_TIMEOUT_SECONDS: ${{ secrets.LIMIT_ORDER_TIMEOUT_SECONDS || '90' }}
           TELEGRAM_MODE: ${{ secrets.TELEGRAM_MODE || 'user' }}
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
@@ -53,8 +60,11 @@ jobs:
           NOTIFICATION_CHAT_ID: ${{ secrets.NOTIFICATION_CHAT_ID }}
           DEFAULT_MARGIN_INR: ${{ secrets.DEFAULT_MARGIN_INR || '300' }}
           BTC_MARGIN_INR: ${{ secrets.BTC_MARGIN_INR || '500' }}
-          MAX_OPEN_POSITIONS: ${{ secrets.MAX_OPEN_POSITIONS || '10' }}
-          MAX_LEVERAGE: ${{ secrets.MAX_LEVERAGE || '10' }}
+          MAX_OPEN_POSITIONS: ${{ secrets.MAX_OPEN_POSITIONS || '2' }}
+          MAX_LEVERAGE: ${{ secrets.MAX_LEVERAGE || '2' }}
+          RISK_PER_TRADE_PCT: ${{ secrets.RISK_PER_TRADE_PCT || '0.5' }}
+          DAILY_LOSS_LIMIT_PCT: ${{ secrets.DAILY_LOSS_LIMIT_PCT || '2.0' }}
+          MAX_CONSECUTIVE_API_ERRORS: ${{ secrets.MAX_CONSECUTIVE_API_ERRORS || '3' }}
           RUN_DURATION_MINUTES: "330" # Runs for 5.5 hours, then triggers next cycle
         run: |
           python telegram_coindcx_bot/bot_runner.py

@@ -26,15 +26,27 @@ LIVE = os.getenv("LIVE", "false").lower() == "true"
 MARKET_TYPE = os.getenv("MARKET_TYPE", "futures").lower()  # "futures" or "spot"
 MARGIN_CURRENCY = os.getenv("MARGIN_CURRENCY", "INR").upper()
 
-# Risk & Order Sizing
-DEFAULT_MARGIN_INR = Decimal(os.getenv("DEFAULT_MARGIN_INR", "300"))  # INR margin per trade
-BTC_MARGIN_INR = Decimal(os.getenv("BTC_MARGIN_INR", "500"))          # Higher margin for BTC min lot size
-MAX_LEVERAGE = int(os.getenv("MAX_LEVERAGE", "10"))                  # Max allowed leverage
-DEFAULT_LEVERAGE = int(os.getenv("DEFAULT_LEVERAGE", "10"))          # Fallback leverage if signal omits
-INR_TO_USDT_RATE = Decimal(os.getenv("INR_TO_USDT_RATE", "102"))     # INR to USDT conversion rate approx
-MAX_OPEN_POSITIONS = int(os.getenv("MAX_OPEN_POSITIONS", "10"))       # Maximum concurrent open trades
-MAX_SLIPPAGE_PCT = float(os.getenv("MAX_SLIPPAGE_PCT", "1.5"))       # Max % deviation from signal entry
-DEFAULT_TP_INDEX = int(os.getenv("DEFAULT_TP_INDEX", "1"))           # Default target (1 = TP1, 2 = TP2, etc.)
+# Risk, Order Execution & Sizing
+ENTRY_ORDER_TYPE = os.getenv("ENTRY_ORDER_TYPE", "LIMIT").upper()       # Strict default: "LIMIT" (never silently falls back to MARKET)
+LIMIT_ORDER_TIMEOUT_SECONDS = int(os.getenv("LIMIT_ORDER_TIMEOUT_SECONDS", "90"))
+LIMIT_POLL_INTERVAL_SECONDS = float(os.getenv("LIMIT_POLL_INTERVAL_SECONDS", "3.0"))
+
+DEFAULT_MARGIN_INR = Decimal(os.getenv("DEFAULT_MARGIN_INR", "300"))    # Legacy reference / fallback display only
+BTC_MARGIN_INR = Decimal(os.getenv("BTC_MARGIN_INR", "500"))
+MAX_LEVERAGE = int(os.getenv("MAX_LEVERAGE", "2"))                      # Testing cap: 1-2x leverage
+DEFAULT_LEVERAGE = int(os.getenv("DEFAULT_LEVERAGE", "2"))
+INR_TO_USDT_RATE = Decimal(os.getenv("INR_TO_USDT_RATE", "102"))        # Used only to compare INR-denominated display fees
+MAX_OPEN_POSITIONS = int(os.getenv("MAX_OPEN_POSITIONS", "2"))          # Testing cap: 1-2 simultaneous positions
+RISK_PER_TRADE_PCT = Decimal(os.getenv("RISK_PER_TRADE_PCT", "0.5"))    # 0.25-0.5% of account equity per trade
+DAILY_LOSS_LIMIT_PCT = Decimal(os.getenv("DAILY_LOSS_LIMIT_PCT", "2.0"))# 1-2% daily equity drawdown halt
+MAX_CONSECUTIVE_API_ERRORS = int(os.getenv("MAX_CONSECUTIVE_API_ERRORS", "3"))
+ESTIMATED_TAX_RATE = Decimal(os.getenv("ESTIMATED_TAX_RATE", "0.18"))   # 18% GST estimate on exchange commissions
+SANDBOX_STARTING_EQUITY_USDT = Decimal(os.getenv("SANDBOX_STARTING_EQUITY_USDT", "20.0"))
+POSITION_RESERVATION_TTL_SECONDS = int(os.getenv("POSITION_RESERVATION_TTL_SECONDS", "300"))
+EMERGENCY_CLOSE_IF_SL_FAILS = os.getenv("EMERGENCY_CLOSE_IF_SL_FAILS", "true").lower() == "true"
+
+MAX_SLIPPAGE_PCT = float(os.getenv("MAX_SLIPPAGE_PCT", "1.5"))          # Max % deviation from signal entry
+DEFAULT_TP_INDEX = int(os.getenv("DEFAULT_TP_INDEX", "1"))              # Default target (1 = TP1, 2 = TP2, etc.)
 
 # -----------------------------------------------------------------------------
 # Telegram Settings

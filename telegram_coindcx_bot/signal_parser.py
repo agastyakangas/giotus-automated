@@ -13,7 +13,8 @@ class SignalParser:
 
     INVALID_PHRASES = [
         "target achieved", "target 1 achieved", "target 2 achieved", "target 3 achieved",
-        "take-profit target", "tp hit", "all targets achieved", "both targets done",
+        "take-profit target 1", "take-profit target 2", "take-profit target 3",
+        "tp hit", "all targets achieved", "both targets done",
         "trade closed", "stop loss hit", "closed at cost", "price came back to entry",
         "move your stop loss", "book 50% profit", "profit booked", "already booked",
         "congratulations", "vip result", "results of the week",

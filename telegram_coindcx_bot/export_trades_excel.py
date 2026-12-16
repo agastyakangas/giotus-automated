@@ -41,25 +41,31 @@ def generate_excel_report(output_file: str = REPORT_PATH) -> str:
     records = []
     rejections = []
 
-    fee_rate = 0.0005  # 0.05% standard taker fee
+    default_taker_rate = 0.00065  # CoinSwitch EXCHANGE_2 USDT perpetual taker fallback
+    default_maker_rate = 0.00024  # CoinSwitch EXCHANGE_2 USDT perpetual maker fallback
+    tax_mult = 1.0 + float(config.ESTIMATED_TAX_RATE)
     inr_rate = float(config.INR_TO_USDT_RATE)
+
+    def _f(row_obj, key, default=0.0):
+        return float(row_obj[key]) if key in row_obj and pd.notna(row_obj[key]) else default
 
     for _, row in trades_df.iterrows():
         tid = row["id"]
         pair = row["pair"]
         side = str(row["side"]).upper()
         status = row["status"]
+        order_type = str(row["order_type"]).upper() if "order_type" in row and pd.notna(row["order_type"]) else "MARKET"
         entry = row["entry_price"]
         tp = row["take_profit"]
         tp2 = row["take_profit_2"] if "take_profit_2" in row and pd.notna(row["take_profit_2"]) else None
         sl = row["stop_loss"]
-        lev = row["leverage"] or 10
-        margin_inr = row["margin_inr"] or 100.0
-        qty = row["quantity"] or 0.0
+        lev = row["leverage"] or config.DEFAULT_LEVERAGE
+        margin_inr = row["margin_inr"] or 0.0
+        qty = _f(row, "exec_quantity") or _f(row, "quantity")
         order_id = row["order_id"] or "N/A"
         reason = row["reject_reason"] or ""
         created_at = row["created_at"]
-        strategy = row["strategy"] if "strategy" in row and pd.notna(row["strategy"]) else ("50/50 Split" if tp2 else "Single TP")
+        strategy = row["strategy"] if "strategy" in row and pd.notna(row["strategy"]) else ("Reduce-Only LIMIT TP" if tp2 else "Single TP")
 
         # Parse timestamp
         try:
@@ -68,26 +74,40 @@ def generate_excel_report(output_file: str = REPORT_PATH) -> str:
         except Exception:
             time_str = str(created_at)
 
-        if status == "REJECTED":
+        if status in ("REJECTED", "FAILED", "CANCELLED"):
             rejections.append({
                 "Trade ID": tid,
                 "Time": time_str,
                 "Pair": pair,
                 "Side": side,
+                "Status": status,
+                "Order Type": order_type,
                 "Signal Entry": entry,
                 "TP": tp,
                 "SL": sl,
                 "Leverage": f"{lev}x",
-                "Rejection Reason": reason,
+                "Rejection / Cancel Reason": reason,
                 "Raw Signal": str(row["raw_text"])[:100] + "..." if row["raw_text"] else ""
             })
             continue
 
-        # Financial Calculations for Executed Orders
-        notional_usdt = round(qty * entry, 2) if entry and qty else round((margin_inr * lev) / inr_rate, 2)
-        notional_inr = round(notional_usdt * inr_rate, 2)
-        fee_usdt = round(notional_usdt * fee_rate, 4)
-        fee_inr = round(fee_usdt * inr_rate, 2)
+        # Priority 4 Financial Calculations (USDT-denominated instrument rates + ledger fees/funding/tax/slippage)
+        notional_usdt = round(qty * entry, 4) if entry and qty else 0.0
+        maker_rate = _f(row, "maker_fee_rate", default_maker_rate)
+        taker_rate = _f(row, "taker_fee_rate", default_taker_rate)
+        applied_entry_rate = maker_rate if order_type == "LIMIT" else taker_rate
+
+        entry_fee_usdt = _f(row, "entry_fee_usdt")
+        if entry_fee_usdt <= 0 and notional_usdt > 0:
+            entry_fee_usdt = notional_usdt * applied_entry_rate * tax_mult
+        exit_fee_usdt = _f(row, "exit_fee_usdt")
+        funding_fee_usdt = _f(row, "funding_fee_usdt")
+        slippage_usdt = _f(row, "slippage_usdt")
+        gross_pnl_usdt = _f(row, "gross_pnl_usdt")
+        total_fee_usdt = round(entry_fee_usdt + exit_fee_usdt, 6)
+        net_pnl_usdt = _f(row, "net_pnl_usdt") if _f(row, "gross_pnl_usdt") != 0 else round(gross_pnl_usdt - total_fee_usdt - funding_fee_usdt, 6)
+        fee_usdt = total_fee_usdt
+        fee_inr = round(total_fee_usdt * inr_rate, 2)
 
         profit_usdt = 0.0
         profit_inr = 0.0
@@ -112,12 +132,12 @@ def generate_excel_report(output_file: str = REPORT_PATH) -> str:
                     profit_usdt += p2_u
 
                 profit_inr = round(profit_usdt * inr_rate, 2)
-                profit_pct = round((profit_inr / margin_inr) * 100, 1)
+                profit_pct = round((profit_inr / margin_inr) * 100, 1) if margin_inr else 0.0
 
                 if sl:
-                    loss_usdt = round((entry - sl) * qty, 2)
+                    loss_usdt = round((entry - sl) * qty, 4)
                     loss_inr = round(loss_usdt * inr_rate, 2)
-                    loss_pct = round((loss_inr / margin_inr) * 100, 1)
+                    loss_pct = round((loss_inr / margin_inr) * 100, 1) if margin_inr else 0.0
 
             elif side == "SELL" or side == "SHORT":
                 if tp:
@@ -130,12 +150,12 @@ def generate_excel_report(output_file: str = REPORT_PATH) -> str:
                     profit_usdt += p2_u
 
                 profit_inr = round(profit_usdt * inr_rate, 2)
-                profit_pct = round((profit_inr / margin_inr) * 100, 1)
+                profit_pct = round((profit_inr / margin_inr) * 100, 1) if margin_inr else 0.0
 
                 if sl:
-                    loss_usdt = round((sl - entry) * qty, 2)
+                    loss_usdt = round((sl - entry) * qty, 4)
                     loss_inr = round(loss_usdt * inr_rate, 2)
-                    loss_pct = round((loss_inr / margin_inr) * 100, 1)
+                    loss_pct = round((loss_inr / margin_inr) * 100, 1) if margin_inr else 0.0
 
             if loss_usdt > 0:
                 rr_ratio = round(profit_usdt / loss_usdt, 2)
@@ -145,6 +165,7 @@ def generate_excel_report(output_file: str = REPORT_PATH) -> str:
             "Date / Time": time_str,
             "Pair": pair,
             "Side": side,
+            "Order Type": order_type,
             "Strategy": strategy,
             "Status": status,
             "Leverage": f"{lev}x",
@@ -155,7 +176,15 @@ def generate_excel_report(output_file: str = REPORT_PATH) -> str:
             "Take Profit 1 ($)": tp,
             "Take Profit 2 ($)": tp2 or "N/A",
             "Stop Loss ($)": sl,
+            "Entry Fee (USDT)": round(entry_fee_usdt, 6),
+            "Exit Fee (USDT)": round(exit_fee_usdt, 6),
+            "Funding (USDT)": round(funding_fee_usdt, 6),
+            "Slippage (USDT)": round(slippage_usdt, 6),
+            "Total Fee (USDT)": fee_usdt,
             "Est. Fee (INR)": fee_inr,
+            "Gross PnL (USDT)": round(gross_pnl_usdt, 6),
+            "Net PnL (USDT)": round(net_pnl_usdt, 6),
+            "Fee Source": row["fee_source"] if "fee_source" in row and pd.notna(row["fee_source"]) else "INSTRUMENT_RATE",
             "TP1 Profit 50% (INR)": profit_tp1_inr if tp2 else "N/A",
             "TP2 Profit 50% (INR)": profit_tp2_inr if tp2 else "N/A",
             "Total Target Profit (INR)": profit_inr,
